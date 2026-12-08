@@ -213,14 +213,25 @@ class SaleProfitReportController extends Controller
                 // (replace with any invoice no.) to see the raw values this
                 // row is actually computed from.
                 if (request()->query('debug') === '1' && $inv->invoice_no === request()->query('inv', '')) {
+                    $freshSum = \Illuminate\Support\Facades\DB::table('sale_invoice_items')
+                        ->where('sale_invoice_id', $s->sale_invoice_id)
+                        ->sum('item_total');
+
                     dd([
                         'sale_invoice_item.id'          => $s->id,
                         'sale_invoice_id (FK on item)'  => $s->sale_invoice_id,
+                        'gettype(sale_invoice_id)'      => gettype($s->sale_invoice_id),
                         'inv->id (loaded invoice)'      => $inv->id,
+                        'gettype(inv->id)'              => gettype($inv->id),
                         'inv->invoice_no'                => $inv->invoice_no,
                         'item_total (this sale item)'    => $s->item_total,
                         'vat_amount (this sale item)'    => $s->vat_amount,
                         'invSum (SUM item_total for inv)'=> $invSum,
+                        'invoiceItemSums->has(id)'       => $invoiceItemSums->has($s->sale_invoice_id),
+                        'invoiceItemSums->get(id) raw'   => $invoiceItemSums->get($s->sale_invoice_id, 'NOT_FOUND'),
+                        'invoiceItemSums total keys'     => $invoiceItemSums->count(),
+                        'invoiceItemSums keys (first 20)'=> $invoiceItemSums->keys()->take(20)->all(),
+                        'fresh direct SUM (bypass collection)' => $freshSum,
                         'inv->net_amount (raw column)'   => $inv->net_amount,
                         'inv->discount_amount (raw)'     => $inv->discount_amount ?? null,
                         'g (ratio used)'                 => $g,
