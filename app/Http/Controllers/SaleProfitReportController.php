@@ -185,9 +185,24 @@ class SaleProfitReportController extends Controller
                     'missing_rate'  => $purchaseRate <= 0 || $saleRate <= 0,
                 ];
             } else {
+                // FIX (Sale Amount showing the before-discount price): this
+                // used to derive the invoice-level discount ratio from
+                // sale_invoices.discount_amount, which turned out not to be
+                // reliably populated for every invoice (confirmed against a
+                // real invoice — SAL-TAX-00027 — where the printout clearly
+                // shows a 23.88% / 752.94 discount applied, but this report
+                // still showed the full, undiscounted item_total as the Sale
+                // Amount). Rather than chase why that column is sometimes
+                // empty, this now derives the same ratio from net_amount —
+                // the invoice's actual final (pre-invoice-VAT) total, which
+                // is proven correct everywhere else (it's what every invoice
+                // printout itself displays as "Invoice Total" / "Net Invoice
+                // Amount"), so it doesn't depend on discount_amount at all:
+                // whatever the invoice really settled at, divided by the sum
+                // of its items' own item_total, is the true discount ratio.
                 $invSum = (float) ($invoiceItemSums->get($s->sale_invoice_id) ?? 0);
-                $invDisc = (float) ($inv->discount_amount ?? 0);
-                $g = ($invSum > 0 && $invDisc > 0) ? max(0, ($invSum - $invDisc) / $invSum) : 1.0;
+                $invNet = (float) ($inv->net_amount ?? 0);
+                $g      = $invSum > 0 ? min(1.0, max(0.0, $invNet / $invSum)) : 1.0;
 
                 $cost = (float) $p->item_total - ($includeVat ? 0 : (float) $p->vat_amount);
                 $sale = ((float) $s->item_total - ($includeVat ? 0 : (float) $s->vat_amount)) * $g;
