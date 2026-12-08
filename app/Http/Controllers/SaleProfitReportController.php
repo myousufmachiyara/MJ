@@ -208,6 +208,26 @@ class SaleProfitReportController extends Controller
                 $sale = ((float) $s->item_total - ($includeVat ? 0 : (float) $s->vat_amount)) * $g;
                 $profit = round($sale - $cost, 2);
 
+                // TEMP DEBUG — remove after diagnosing the discount-ratio
+                // issue. Visit the report with ?debug=1&inv=SAL-TAX-00027
+                // (replace with any invoice no.) to see the raw values this
+                // row is actually computed from.
+                if (request()->query('debug') === '1' && $inv->invoice_no === request()->query('inv', '')) {
+                    dd([
+                        'sale_invoice_item.id'          => $s->id,
+                        'sale_invoice_id (FK on item)'  => $s->sale_invoice_id,
+                        'inv->id (loaded invoice)'      => $inv->id,
+                        'inv->invoice_no'                => $inv->invoice_no,
+                        'item_total (this sale item)'    => $s->item_total,
+                        'vat_amount (this sale item)'    => $s->vat_amount,
+                        'invSum (SUM item_total for inv)'=> $invSum,
+                        'inv->net_amount (raw column)'   => $inv->net_amount,
+                        'inv->discount_amount (raw)'     => $inv->discount_amount ?? null,
+                        'g (ratio used)'                 => $g,
+                        'computed sale (what should show)' => $sale,
+                    ]);
+                }
+
                 $row = $base + [
                     'cost'         => round($cost, 2),
                     'sale'         => round($sale, 2),
