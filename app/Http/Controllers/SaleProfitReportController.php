@@ -114,9 +114,24 @@ class SaleProfitReportController extends Controller
         }
 
         // Σ item_total per sale invoice, to spread an invoice-level discount
+        //
+        // FIX (Sale Amount always showing the before-discount price, for
+        // EVERY invoice, not just this one): this used ->merge() to combine
+        // each chunk's [sale_invoice_id => sum] pairs. Laravel's merge() is
+        // backed by PHP's array_merge(), which silently renumbers purely
+        // numeric keys (0, 1, 2, ...) instead of preserving them — and
+        // invoice IDs are plain numbers. So every sum went in correctly, but
+        // immediately lost its invoice-ID key, making it unfindable by
+        // sale_invoice_id afterwards (confirmed: a fresh direct SUM query
+        // for SAL-TAX-00027 correctly returned 3153.00, but
+        // $invoiceItemSums->has($invoiceId) was false). The discount ratio
+        // then always fell back to "no discount" for every invoice.
+        // ->union() preserves keys (it's PHP's `+` operator under the hood),
+        // so it doesn't have this problem. (purchaseByBarcode above keeps
+        // ->merge() safely, since barcode numbers aren't plain integers.)
         $invoiceItemSums = collect();
         foreach ($saleItems->pluck('sale_invoice_id')->unique()->values()->chunk(1000) as $chunk) {
-            $invoiceItemSums = $invoiceItemSums->merge(
+            $invoiceItemSums = $invoiceItemSums->union(
                 SaleInvoiceItem::whereIn('sale_invoice_id', $chunk->all())
                     ->selectRaw('sale_invoice_id, SUM(item_total) as s')
                     ->groupBy('sale_invoice_id')
@@ -207,37 +222,6 @@ class SaleProfitReportController extends Controller
                 $cost = (float) $p->item_total - ($includeVat ? 0 : (float) $p->vat_amount);
                 $sale = ((float) $s->item_total - ($includeVat ? 0 : (float) $s->vat_amount)) * $g;
                 $profit = round($sale - $cost, 2);
-
-                // TEMP DEBUG — remove after diagnosing the discount-ratio
-                // issue. Visit the report with ?debug=1&inv=SAL-TAX-00027
-                // (replace with any invoice no.) to see the raw values this
-                // row is actually computed from.
-                if (request()->query('debug') === '1' && $inv->invoice_no === request()->query('inv', '')) {
-                    $freshSum = \Illuminate\Support\Facades\DB::table('sale_invoice_items')
-                        ->where('sale_invoice_id', $s->sale_invoice_id)
-                        ->sum('item_total');
-
-                    dd([
-                        'sale_invoice_item.id'          => $s->id,
-                        'sale_invoice_id (FK on item)'  => $s->sale_invoice_id,
-                        'gettype(sale_invoice_id)'      => gettype($s->sale_invoice_id),
-                        'inv->id (loaded invoice)'      => $inv->id,
-                        'gettype(inv->id)'              => gettype($inv->id),
-                        'inv->invoice_no'                => $inv->invoice_no,
-                        'item_total (this sale item)'    => $s->item_total,
-                        'vat_amount (this sale item)'    => $s->vat_amount,
-                        'invSum (SUM item_total for inv)'=> $invSum,
-                        'invoiceItemSums->has(id)'       => $invoiceItemSums->has($s->sale_invoice_id),
-                        'invoiceItemSums->get(id) raw'   => $invoiceItemSums->get($s->sale_invoice_id, 'NOT_FOUND'),
-                        'invoiceItemSums total keys'     => $invoiceItemSums->count(),
-                        'invoiceItemSums keys (first 20)'=> $invoiceItemSums->keys()->take(20)->all(),
-                        'fresh direct SUM (bypass collection)' => $freshSum,
-                        'inv->net_amount (raw column)'   => $inv->net_amount,
-                        'inv->discount_amount (raw)'     => $inv->discount_amount ?? null,
-                        'g (ratio used)'                 => $g,
-                        'computed sale (what should show)' => $sale,
-                    ]);
-                }
 
                 $row = $base + [
                     'cost'         => round($cost, 2),
