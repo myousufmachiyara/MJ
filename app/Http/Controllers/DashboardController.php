@@ -230,63 +230,19 @@ class DashboardController extends Controller
 
     private function calcMonthlyProfit(string $from, string $to): array
     {
+        // FIX (dashboard profit didn't match the Sale Profit Report): this
+        // used to run its OWN cost formula — an assumed cost from the
+        // invoice's reference purchase_gold_rate_aed/purchase_making_rate_aed
+        // fields × item weight — completely different from the Sale Profit
+        // Report (Item Price)'s real barcode-matched purchase cost. Two
+        // separate "profit" calculations meant they could (and did) show
+        // different numbers for the same month. Now this just asks that
+        // report for its own totals for this period, so both places always
+        // agree — including returned items, which that report already
+        // excludes correctly at the row level (no separate SaleReturn
+        // subtraction needed here anymore).
         try {
-            $invoices = SaleInvoice::with('items')
-                ->whereBetween('invoice_date', [$from, $to])
-                ->whereNull('deleted_at')
-                ->get();
-
-            $revenue = (float) $invoices->sum('net_amount_aed');
-            $cost    = 0.0;
-
-            foreach ($invoices as $invoice) {
-                $goldRate   = (float) ($invoice->purchase_gold_rate_aed   ?? 0);
-                $makingRate = (float) ($invoice->purchase_making_rate_aed ?? 0);
-                foreach ($invoice->items as $item) {
-                    $cost += $goldRate   * (float) ($item->purity_weight ?? 0);
-                    $cost += $makingRate * (float) ($item->gross_weight  ?? 0);
-                }
-            }
-
-            // FIX (profit overstated after returns): a Sale Return dated in
-            // this period reverses revenue the customer no longer owes AND
-            // the cost of goods that came back into stock — neither side was
-            // ever removed from this total before, so a returned sale kept
-            // contributing its full original profit here forever. Net both
-            // out using the same purchase rates the original invoice sold
-            // under, same as SalesReportController::calcInvoiceProfit().
-            $returns = SaleReturn::with('items')
-                ->whereBetween('return_date', [$from, $to])
-                ->whereNull('deleted_at')
-                ->get();
-
-            foreach ($returns as $return) {
-                $revenue -= (float) ($return->net_amount_aed ?? 0);
-
-                $invoice = $return->saleInvoice;
-                if (!$invoice) {
-                    continue;
-                }
-
-                $goldRate   = (float) ($invoice->purchase_gold_rate_aed   ?? 0);
-                $makingRate = (float) ($invoice->purchase_making_rate_aed ?? 0);
-
-                foreach ($return->items as $item) {
-                    $cost -= $goldRate   * (float) ($item->purity_weight ?? 0);
-                    $cost -= $makingRate * (float) ($item->gross_weight  ?? 0);
-                }
-            }
-
-            $profit = $revenue - $cost;
-            $margin = $revenue > 0 ? round(($profit / $revenue) * 100, 1) : 0;
-
-            return [
-                'revenue' => round($revenue, 2),
-                'cost'    => round($cost,    2),
-                'profit'  => round($profit,  2),
-                'margin'  => $margin,
-            ];
-
+            return (new SaleProfitReportController())->monthlyProfitTotals($from, $to);
         } catch (\Throwable $e) {
             Log::error('DashboardController::calcMonthlyProfit — ' . $e->getMessage());
             return ['revenue' => 0, 'cost' => 0, 'profit' => 0, 'margin' => 0];
