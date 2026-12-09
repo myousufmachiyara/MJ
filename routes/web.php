@@ -26,6 +26,7 @@ use App\Http\Controllers\{
     PermissionController,
     ProductSubcategoryController,
     ConsignmentController,
+    ProductionMockupController,
 };
 
 Auth::routes();
@@ -131,6 +132,14 @@ Route::middleware(['auth'])->group(function () {
         Route::delete('/{id}',    [VoucherController::class, 'destroy'])->middleware('check.permission:vouchers.delete')->name('vouchers.destroy');
         Route::get('/{id}/print', [VoucherController::class, 'print'])  ->middleware('check.permission:vouchers.print') ->name('vouchers.print');
     });
+
+    // ── Production (PHASE 1 — wireframe/mockup only, see
+    //    ProductionMockupController's doc-comment. No permission gate, no
+    //    database table yet — delete/replace this block once Phase 2 starts) ──
+    Route::get('/production',          [ProductionMockupController::class, 'index'])  ->name('production.index');
+    Route::get('/production/create',  [ProductionMockupController::class, 'create']) ->name('production.create');
+    Route::get('/production/receive', [ProductionMockupController::class, 'receive'])->name('production.receive');
+    Route::get('/production/{id}',    [ProductionMockupController::class, 'show'])   ->name('production.show');
 
     // ── All other modules ─────────────────────────────────────────────────────
     // sale_return is included here — do NOT also register it with Route::resource() above
