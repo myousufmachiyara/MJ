@@ -51,6 +51,28 @@ class SaleProfitReportController extends Controller
         return view('reports.sale-profit', $data + ['type' => $type]);
     }
 
+    /**
+     * Used by DashboardController's "Monthly Profit" KPI, so the dashboard
+     * and this report (Item Price, "Excluding VAT", no filters) always show
+     * the SAME number for the same period — one calculation instead of two
+     * that can silently drift apart. (That drift is exactly what had
+     * happened: this report's item-price fix didn't touch the dashboard,
+     * which had its own, different, unfixed cost formula.)
+     */
+    public function monthlyProfitTotals(string $from, string $to): array
+    {
+        $request = new Request(['from' => $from, 'to' => $to]);
+        $data    = $this->build($request, 'item_price');
+        $totals  = $data['totals'];
+
+        return [
+            'revenue' => round($totals['sale']   ?? 0, 2),
+            'cost'    => round($totals['cost']   ?? 0, 2),
+            'profit'  => round($totals['profit'] ?? 0, 2),
+            'margin'  => round($totals['margin_pct'] ?? 0, 1),
+        ];
+    }
+
     // =========================================================================
     // DATA
     // =========================================================================
