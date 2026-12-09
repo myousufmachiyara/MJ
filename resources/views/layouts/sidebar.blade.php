@@ -220,6 +220,28 @@
           </li>
           @endcan
 
+          {{-- Production — PHASE 1 wireframe/mockup only (see
+               ProductionMockupController's doc-comment). No permission gate
+               yet since there's no real module/table behind it; remove this
+               block once Phase 2+ wires up a real permission. --}}
+          <li class="nav-parent {{ request()->routeIs('production.*') ? 'nav-expanded nav-active' : '' }}">
+            <a class="nav-link" href="#">
+              <i class="fas fa-industry"></i>
+              <span>Production <small class="text-muted">(Preview)</small></span>
+            </a>
+            <ul class="nav nav-children">
+              <li class="{{ request()->routeIs('production.index') ? 'active' : '' }}">
+                <a class="nav-link" href="{{ route('production.index') }}">All Orders</a>
+              </li>
+              <li class="{{ request()->routeIs('production.create') ? 'active' : '' }}">
+                <a class="nav-link" href="{{ route('production.create') }}">Issue to Production</a>
+              </li>
+              <li class="{{ request()->routeIs('production.receive') ? 'active' : '' }}">
+                <a class="nav-link" href="{{ route('production.receive') }}">Receive From Production</a>
+              </li>
+            </ul>
+          </li>
+
           {{-- Reports --}}
           @if(
             auth()->user()->can('reports.inventory') ||
