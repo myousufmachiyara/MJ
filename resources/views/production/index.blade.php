@@ -32,6 +32,7 @@
                 <th>Order Date</th>
                 <th>Karigar / CMT</th>
                 <th>Order Type</th>
+                <th>Jewelry Type / Article</th>
                 <th>Design Code</th>
                 <th>Expected Date</th>
                 <th>Status</th>
@@ -57,6 +58,7 @@
                   <td>{{ \Carbon\Carbon::parse($o['order_date'])->format('d M Y') }}</td>
                   <td>{{ $o['karigar'] }}</td>
                   <td>{{ $o['order_type'] }}</td>
+                  <td>{{ $o['item_category'] ?? '—' }}</td>
                   <td>{{ $o['design_code'] }}</td>
                   <td>{{ \Carbon\Carbon::parse($o['expected_date'])->format('d M Y') }}</td>
                   <td><span class="badge bg-{{ $statusColor }}">{{ $o['status'] }}</span></td>
@@ -80,4 +82,3 @@
   </div>
 </div>
 @endsection
-

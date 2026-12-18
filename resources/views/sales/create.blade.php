@@ -1205,7 +1205,16 @@ $(document).ready(function () {
         newRow.find('.making-rate').val(item.making_rate || 0);
         newRow.find('.material-type').val(item.material_type || 'gold');
         newRow.find('.vat-percent').val(item.vat_percent || 0);
-        setSellingPrice(newRow, item.selling_price_aed, item.selling_price_usd, false); // consignment item: reference only
+        // FIX: this used to be forced "reference only" (useAsTotal=false), which
+        // meant currentFlatPrice() always returned null for a consignment-sourced
+        // item, so calculateRow() silently ignored the item's actual selling
+        // price and instead recalculated a price from scratch using TODAY's
+        // gold/diamond rate + making rate — wrong for a consigned item, whose
+        // selling price was already agreed with the consignment partner. Now
+        // it's set the exact same way as a normal barcode-selected item (lines
+        // ~834/885 above), so the consignment item's own selling price is used
+        // as the Item Total, same as everywhere else.
+        setSellingPrice(newRow, item.selling_price_aed, item.selling_price_usd);
         setItemImage(newRow, item.image_url, item.item_name);
 
         if (item.parts && item.parts.length > 0) {

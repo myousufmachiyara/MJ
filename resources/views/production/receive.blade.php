@@ -11,9 +11,14 @@
   goods back. On a real save (Phase 4), this would:
     - Remove the actually-consumed raw material (incl. wastage) from
       the "In Production / WIP" bucket for this order.
-    - Add the finished good into regular sellable inventory.
+    - Add the finished good into regular sellable inventory, under its
+      OWN "PO-" item code (fix #4) — a separate numbering series from
+      Purchase's own item codes, so the two can never collide.
     - Post the CM/making cost owed to Payables for this karigar.
     - Set the finished good's cost = raw material consumed + CM cost.
+
+  THIS REVISION (client feedback round 1) also splits Purity / Clarity /
+  Quality into three columns (fix #3) instead of one combined field.
   ═══════════════════════════════════════════════════════════════════════
 --}}
 
@@ -110,40 +115,47 @@
 
           {{-- FINISHED GOODS RECEIVED --}}
           <section class="card mt-3">
-            <header class="card-header">
+            <header class="card-header d-flex justify-content-between align-items-center">
               <h2 class="card-title">Finished Goods Received</h2>
+              <small class="text-muted">Item Code is auto-generated — its own "PO-" series, never shared with Purchase's item codes.</small>
             </header>
             <div class="table-responsive">
               <table class="table table-bordered table-sm">
                 <thead class="table-light">
                   <tr>
-                    <th width="10%">Item Name</th>
-                    <th>Category</th>
+                    <th width="6%">Item Code</th>
+                    <th width="9%">Item Name</th>
+                    <th>Jewelry Type / Article</th>
                     <th>Design Code</th>
-                    <th>Gross Wt</th>
+                    <th>Design Details</th>
+                    <th width="6%">Gross Wt (g)</th>
                     <th>Purity</th>
-                    <th>Purity Wt</th>
-                    <th>Qty</th>
+                    <th width="6%">Purity Wt (g)</th>
+                    <th>Clarity</th>
+                    <th>Quality</th>
+                    <th width="4%">Qty</th>
                     <th>Raw Consumed Value<br><small class="text-muted">(Mat + Dia + Stone)</small></th>
                     <th>CM / Making Rate</th>
                     <th>CM / Making Value</th>
                     <th>Item Cost<br><small class="text-muted">(Raw + CM)</small></th>
-                    <th width="6%">Img</th>
-                    <th width="5%">Action</th>
+                    <th width="5%">Img</th>
+                    <th width="4%">Action</th>
                   </tr>
                 </thead>
                 <tbody>
                   <tr>
+                    <td><input type="text" class="form-control bg-light fw-bold text-primary" value="{{ $nextItemCode }} (auto)" readonly></td>
                     <td><input type="text" class="form-control" value="Ruby Ring - RR1042"></td>
                     <td>
                       <select class="form-control">
-                        <option value="">Select Category</option>
+                        <option value="">Select Jewelry Type</option>
                         @foreach ($categories as $cat)
                           <option value="{{ $cat['id'] }}" {{ $cat['name'] === 'Ring' ? 'selected' : '' }}>{{ $cat['name'] }}</option>
                         @endforeach
                       </select>
                     </td>
                     <td><input type="text" class="form-control" value="DC-1042"></td>
+                    <td><input type="text" class="form-control" value="Solitaire ring, round brilliant centre diamond, oval ruby side stones"></td>
                     <td><input type="number" step="any" class="form-control" value="4.800"></td>
                     <td>
                       <select class="form-control">
@@ -153,6 +165,8 @@
                       </select>
                     </td>
                     <td><input type="number" step="any" class="form-control bg-light" value="4.400" readonly></td>
+                    <td><input type="text" class="form-control" value="VS1" placeholder="e.g. VS1"></td>
+                    <td><input type="text" class="form-control" value="F Color" placeholder="e.g. F Color / AAA"></td>
                     <td><input type="number" class="form-control" value="1"></td>
                     <td><input type="number" step="any" class="form-control bg-light" value="83,015.57" readonly></td>
                     <td><input type="number" step="any" class="form-control" value="500"></td>
@@ -163,7 +177,7 @@
                   </tr>
                 </tbody>
               </table>
-              <button type="button" class="btn btn-outline-primary" onclick="alert('Wireframe only — row-adding becomes real in Phase 2 (Front-end).')">+ Add Finished Item</button>
+              <button type="button" class="btn btn-outline-primary" onclick="alert('Wireframe only — row-adding becomes real in Phase 2 (Front-end), and will auto-assign the next PO- item code.')">+ Add Finished Item</button>
             </div>
           </section>
 
@@ -188,7 +202,7 @@
           </div>
 
           <div class="alert alert-light border" style="font-size:.85rem;">
-            On a real save (Phase 4): the consumed raw material + wastage leave the karigar's WIP bucket for this order, the finished good(s) above are added to sellable inventory at the Item Cost shown, and the CM/Making Cost becomes a <strong>Payable</strong> entry against this karigar (same place vendor payables already show, e.g. in Vouchers / Accounts).
+            On a real save (Phase 4): the consumed raw material + wastage leave the karigar's WIP bucket for this order, the finished good(s) above are added to sellable inventory under their own <strong>{{ $nextItemCode }}</strong>-style item code at the Item Cost shown (raw material consumed + CM cost — the system already knows the raw cost from Purchase, so nothing here is guessed), and the CM/Making Cost becomes a <strong>Payable</strong> entry against this karigar (same place vendor payables already show, e.g. in Vouchers / Accounts).
           </div>
 
         </div>
