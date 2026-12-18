@@ -149,7 +149,7 @@ class ProductionMockupController extends Controller
                 'order_date'=> '2026-12-08',
                 'karigar'   => 'Zerra Jewellery Trading LLC (Abdul Hameed Bhai)',
                 'order_type'=> 'New Manufacturing',
-                'item_category' => 'Bracelet + Earrings Set',
+                'item_category' => 'Bracelet + Earing Set',
                 'design_code'   => 'SM-00001',
                 'design_details'=> '995 fine gold given: 54.62 gms (≈72.47 gms approx finished weight). Round + baguette diamonds per attached supply note, multiple sizes (1.9mm–3.5mm).',
                 'expected_date' => '2026-12-20',
@@ -222,13 +222,26 @@ class ProductionMockupController extends Controller
         ];
     }
 
+    // FIX (client feedback): "Jewelry Type / Article" must come from the
+    // real Product Categories table — the exact same one Purchase already
+    // uses (ProductCategory::orderBy('name')->get()) — not a separate,
+    // invented list. These 10 rows are copied verbatim from
+    // database/seeders/DatabaseSeeder.php (including the existing spelling
+    // of "Earing"/"Pendent"/"Bangel" — kept as-is to match the real data,
+    // not "corrected", since Phase 3 will read straight from that table).
     private function dummyItemCategories(): array
     {
         return [
-            ['id' => 1, 'name' => 'Ring'],
-            ['id' => 2, 'name' => 'Bracelet'],
-            ['id' => 3, 'name' => 'Earrings'],
-            ['id' => 4, 'name' => 'Necklace'],
+            ['id' =>  1, 'name' => 'Diamond',  'code' => 'DIAM'],
+            ['id' =>  2, 'name' => 'Gold',     'code' => 'GOLD'],
+            ['id' =>  3, 'name' => 'Stone',    'code' => 'STON'],
+            ['id' =>  4, 'name' => 'Chain',    'code' => 'CHAI'],
+            ['id' =>  5, 'name' => 'Ring',     'code' => 'RING'],
+            ['id' =>  6, 'name' => 'Earing',   'code' => 'EARI'],
+            ['id' =>  7, 'name' => 'Pendent',  'code' => 'PEND'],
+            ['id' =>  8, 'name' => 'Bracelet', 'code' => 'BRAC'],
+            ['id' =>  9, 'name' => 'Bangel',   'code' => 'BANG'],
+            ['id' => 10, 'name' => 'Necklace', 'code' => 'NECK'],
         ];
     }
 }

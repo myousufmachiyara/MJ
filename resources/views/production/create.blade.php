@@ -96,12 +96,15 @@
               <div class="row">
                 <div class="col-md-3">
                   <label class="fw-bold">Jewelry Type / Article</label>
-                  <select class="form-control border-primary select2-js" multiple>
+                  {{-- FIX: options now come straight from Product Categories
+                       (same table/list Purchase already uses), not an
+                       invented list. --}}
+                  <select class="form-control border-primary select2-js" multiple data-placeholder="Select Jewelry Type / Article">
                     @foreach ($itemCategories as $cat)
                       <option value="{{ $cat['id'] }}">{{ $cat['name'] }}</option>
                     @endforeach
                   </select>
-                  <small class="text-muted">E.g. Ring, Necklace, Earrings, Bracelet — select more than one for a set (Bracelet + Earrings, etc.).</small>
+                  <small class="text-muted">From Product Categories. Select more than one for a set (e.g. Bracelet + Earing).</small>
                 </div>
                 <div class="col-md-3">
                   <label>Reference Design Code</label>
