@@ -99,7 +99,7 @@ class ConsignmentController extends Controller
 
     public function edit($id)
     {
-        $consignment = Consignment::with(['items.parts'])->findOrFail($id);
+        $consignment = Consignment::with(['items' => fn ($q) => $q->orderBy('id'), 'items.parts' => fn ($q) => $q->orderBy('id')])->findOrFail($id);
 
         if (!in_array($consignment->status, ['active', 'partially_settled'])) {
             return redirect()->route('consignments.show', $id)
@@ -278,6 +278,14 @@ class ConsignmentController extends Controller
                 ->latest()
                 ->first();
 
+            // FIX: a sale that has SINCE been returned (Sale Return) puts the
+            // item back in stock — fall through to the purchase-item lookup
+            // below (step 4), which reflects its current, available state,
+            // instead of treating it as a closed-out sale.
+            if ($saleItem && $saleItem->isReturned()) {
+                $saleItem = null;
+            }
+
             if ($saleItem) {
                 return response()->json($this->formScanPayload('sale', $saleItem));
             }
@@ -406,6 +414,14 @@ class ConsignmentController extends Controller
 
         if ($source === 'consignment') {
             $payload['consignment_no'] = $item->consignment->consignment_no ?? null;
+            // Same fix as itemsForSale(): carry the item's own gold/diamond
+            // rate through so a scanned CSG- barcode can also pick it up,
+            // not only the "Select Items from Consignment" modal.
+            $payload['material_rate']  = $item->material_rate;
+            // NEW: same for this item's own discount — fetched into the
+            // Sale Invoice row's Discount field, not only the modal path.
+            $payload['discount_type']  = $item->discount_type;
+            $payload['discount_value'] = $item->discount_value;
         }
 
         return $payload;
@@ -503,12 +519,13 @@ class ConsignmentController extends Controller
     // SETTLE ITEMS — called after sale invoice saved
     // =========================================================================
 
-    public static function settleItems(SaleInvoice $invoice): void
+    public static function settleItems(SaleInvoice $invoice): array
     {
         try {
             $invoice->loadMissing('items');
             $linkedId  = $invoice->consignment_id ?: null;
             $claimedIds = [];
+            $unmatched  = [];
 
             // A sale line can only settle an item that is still in stock, or one
             // this very invoice already settled (editing an invoice re-runs this).
@@ -542,22 +559,35 @@ class ConsignmentController extends Controller
                     }
                 }
 
-                // Fallback for lines that carry no usable barcode (typed by hand,
-                // or items saved before barcodes were stored): inside the LINKED
-                // consignment only, match on name + description, and only when the
-                // match is unambiguous.
-                if (!$found && $linkedId && trim((string) $saleItem->item_description) !== '') {
-                    $cands = ConsignmentItem::where('consignment_id', $linkedId)
-                        ->where($open)->whereNotIn('id', $claimedIds)
-                        ->where('item_description', trim($saleItem->item_description))
-                        ->when($saleItem->item_name, fn($q, $n) => $q->where('item_name', $n))
-                        ->get();
-                    if ($cands->count() === 1) {
-                        $found = $cands->first();
+                // Fallback for lines whose barcode did not match (typed by hand, edited,
+                // or saved before barcodes were stored). Only inside the LINKED consignment.
+                // Tier 1: same item name + description; tier 2: same description only.
+                // When several identical items remain, take the one whose gross weight
+                // is closest to the sale line, so duplicates are claimed one-by-one.
+                if (!$found && $linkedId) {
+                    $desc = trim((string) $saleItem->item_description);
+                    $tiers = [];
+                    if ($desc !== '' && trim((string) $saleItem->item_name) !== '') {
+                        $tiers[] = ['item_description' => $desc, 'item_name' => trim($saleItem->item_name)];
+                    }
+                    if ($desc !== '') {
+                        $tiers[] = ['item_description' => $desc];
+                    }
+                    foreach ($tiers as $where) {
+                        $cands = ConsignmentItem::where('consignment_id', $linkedId)
+                            ->where($open)->whereNotIn('id', $claimedIds)
+                            ->where($where)->get();
+                        if ($cands->isEmpty()) continue;
+                        $w = (float) $saleItem->gross_weight;
+                        $found = $cands->sortBy(fn($c) => abs((float) $c->gross_weight - $w))->first();
+                        break;
                     }
                 }
 
-                if (!$found) continue;
+                if (!$found) {
+                    $unmatched[] = trim(($saleItem->item_name ?? '') . ' ' . ($saleItem->item_description ?? '')) . ' [' . ($code !== '' ? $code : 'no barcode') . ']';
+                    continue;
+                }
 
                 $claimedIds[] = $found->id;
                 if ($found->item_status !== 'sold' || (int) $found->settled_by_sale_invoice_id !== (int) $invoice->id) {
@@ -576,8 +606,11 @@ class ConsignmentController extends Controller
             $ids = ConsignmentItem::where('settled_by_sale_invoice_id', $invoice->id)->pluck('consignment_id')
                 ->merge($linkedId ? [$linkedId] : [])->unique();
             Consignment::whereIn('id', $ids)->get()->each->recalcStatus();
+
+            return $unmatched;
         } catch (\Throwable $e) {
             Log::error('ConsignmentController::settleItems — ' . $e->getMessage(), ['invoice_id' => $invoice->id ?? null]);
+            return ['ERROR: ' . $e->getMessage()];
         }
     }
 
@@ -804,6 +837,31 @@ class ConsignmentController extends Controller
         }
     }
 
+    /** barcode => certificate_no for items carrying a certificate (purchase items). */
+    private function certificateMap($codes): \Illuminate\Support\Collection
+    {
+        $codes = collect($codes)->filter()->unique()->values();
+        if ($codes->isEmpty()) {
+            return collect();
+        }
+        return PurchaseInvoiceItem::whereIn('barcode_number', $codes)
+            ->whereNotNull('certificate_no')
+            ->where('certificate_no', '!=', '')
+            ->orderBy('id')
+            ->pluck('certificate_no', 'barcode_number');
+    }
+
+    /** "Code: X | Cert#: Y" caption placed under an item name (empty when neither exists). */
+    private function itemCodeHtml(?string $code, ?string $cert): string
+    {
+        $parts = [];
+        if ($code) $parts[] = 'Code: '  . htmlspecialchars($code);
+        if ($cert) $parts[] = 'Cert#: ' . htmlspecialchars($cert);
+        return $parts
+            ? '<br><span style="font-size:7px;color:#555555;">' . implode('<br>', $parts) . '</span>'
+            : '';
+    }
+
     /** <img> (or a dash) for the picture column of a print row. */
     private function printImageCell(?string $src, int $sizePx = 34): string
     {
@@ -815,7 +873,7 @@ class ConsignmentController extends Controller
 
     public function print(Request $request, $id)
     {
-        $consignment = Consignment::with(['partner', 'items.parts', 'createdBy'])->findOrFail($id);
+        $consignment = Consignment::with(['partner', 'items' => fn ($q) => $q->orderBy('id'), 'items.parts' => fn ($q) => $q->orderBy('id'), 'createdBy'])->findOrFail($id);
 
         // optional "Picture" column (see wantsPrintImages())
         $showImages = $this->wantsPrintImages($request);
@@ -841,7 +899,7 @@ class ConsignmentController extends Controller
         <tr>
             <td width="40%">' . $logoHtml . '</td>
             <td width="60%" style="text-align:right;font-size:10px;">
-            <strong>MUSFIRA JEWELRY L.L.C</strong><br>
+            <strong>YUNEEQ FINE JEWELRY L.L.C</strong><br>
             Suite #M04, Mezzanine floor, Al Buteen 2 Building, Gold Souq. Gate no.1, Deira, Dubai<br>
             TRN No: 104902647700003
             </td>
@@ -866,7 +924,8 @@ class ConsignmentController extends Controller
             <strong>' . $direction . ':</strong><br>
             ' . e($consignment->partner->name ?? '-') . '<br>
             ' . e($consignment->partner->address ?? '') . '<br>
-            Tel: ' . e($consignment->partner->contact_no ?? '-') . '
+            Tel: ' . e($consignment->partner->contact_no ?? '-') . '<br>
+            TRN: ' . (trim((string) ($consignment->partner->trn ?? '')) !== '' ? e($consignment->partner->trn) : '-') . '
             </td>
             <td width="50%">
             <table border="1" cellpadding="3" width="100%" style="font-size:9px;">
@@ -913,12 +972,15 @@ class ConsignmentController extends Controller
         // Tune these if rows appear too tight or too loose on the actual PDF.
         // =========================================================================
         $ROW_ITEM_H    = $showImages ? 12 : 6;   // height of one item data row (taller with a picture)
+        $ROW_CODE_H    = 3;                      // extra line for "Code | Cert#" under the item name
         $ROW_LABEL_H   = 5;   // height of the "Parts:" label row
         $ROW_PART_H    = 5;   // height of one part detail row
         $ROW_HEADER_H  = 14;  // height of the two-row thead (written after page break)
         $SAFETY_MARGIN = 4;   // extra buffer so nothing clips at the very bottom
 
         $totGross = $totMaking = $totMaterial = $totAgreed = 0;
+
+        $certs = $this->certificateMap($consignment->items->pluck('source_barcode'));
 
         foreach ($consignment->items as $index => $item) {
 
@@ -927,7 +989,10 @@ class ConsignmentController extends Controller
 
             // ── Estimate how many mm this item (+ its parts) will need ───────────
             $hasDisc      = (float) ($item->discount_amount ?? 0) > 0;
+            $itemCode     = $item->source_barcode ?: $item->barcode_number;
+            $itemCert     = $certs->get($item->source_barcode);
             $neededHeight = $ROW_ITEM_H
+                + (($itemCode && !$showImages) ? $ROW_CODE_H : 0)
                 + ($hasDisc ? $ROW_LABEL_H : 0)
                 + ($hasParts ? $ROW_LABEL_H + ($partsCount * $ROW_PART_H) : 0)
                 + $SAFETY_MARGIN;
@@ -956,7 +1021,7 @@ class ConsignmentController extends Controller
                     <tr style="text-align:center;background-color:' . $bg . ';">
                         <td width="5%"  style="text-align:center;">' . ($index + 1) . '</td>
                         ' . ($showImages ? '<td width="6%" style="text-align:center;">' . $this->printImageCell($imageSrc[$item->source_barcode] ?? null, 26) . '</td>' : '') . '
-                        <td width="' . $nameW . '%" style="text-align:left;">'   . htmlspecialchars($item->item_name        ?? '-') . '</td>
+                        <td width="' . $nameW . '%" style="text-align:left;">'   . htmlspecialchars($item->item_name        ?? '-') . $this->itemCodeHtml($itemCode, $itemCert) . '</td>
                         <td width="' . $descW . '%" style="text-align:left;">'   . htmlspecialchars($item->item_description ?? '-') . '</td>
                         <td width="6%"  style="text-align:center;">' . number_format($item->purity,        3) . '</td>
                         <td width="6%"  style="text-align:center;">' . number_format($item->gross_weight,  3) . '</td>
@@ -1040,13 +1105,37 @@ class ConsignmentController extends Controller
 
         $pdf->writeHTML($summaryHtml, true, false, false, false);
 
+        // weights: gold and parts (diamond / stone) shown separately, same as the form
+        $totDiaCt   = (float) $consignment->items->sum(fn($i) => $i->parts->sum('qty'));
+        $totStoneCt = (float) $consignment->items->sum(fn($i) => $i->parts->sum('stone_qty'));
+        $weightHtml = '
+        <table border="1" cellpadding="4" width="100%" style="font-size:9px;margin-top:2px;">
+            <thead>
+                <tr style="font-weight:bold;background-color:#f0f0f0;text-align:center;">
+                    <th width="25%">Gold Wt (g)</th>
+                    <th width="25%">Total Diamond Wt (Ct)</th>
+                    <th width="25%">Total Stone Wt (Ct)</th>
+                    <th width="25%">Total Parts Wt (Ct)</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr style="text-align:center;font-weight:bold;">
+                    <td>' . number_format($totGross, 3) . '</td>
+                    <td>' . number_format($totDiaCt, 3) . '</td>
+                    <td>' . number_format($totStoneCt, 3) . '</td>
+                    <td>' . number_format($totDiaCt + $totStoneCt, 3) . '</td>
+                </tr>
+            </tbody>
+        </table>';
+        $pdf->writeHTML($weightHtml, true, false, false, false);
+
         // discounts: item-wise (already inside Agreed Val) + overall -> net total
         $totItemDisc = (float) $consignment->items->sum('discount_amount');
         $overallDisc = (float) ($consignment->discount_amount ?? 0);
         if ($totItemDisc > 0 || $overallDisc > 0) {
             $overallLabel = 'Overall Discount'
                 . (($consignment->discount_type ?? '') === 'percent'
-                    ? ' (' . rtrim(rtrim(number_format((float) $consignment->discount_value, 2), '0'), '.') . '%)'
+                    ? ' (' . rtrim(rtrim(number_format((float) $consignment->discount_value, 4), '0'), '.') . '%)'
                     : '');
             $discHtml = '
         <table border="1" cellpadding="4" width="100%" style="font-size:9px;margin-top:2px;">
@@ -1059,9 +1148,9 @@ class ConsignmentController extends Controller
             </thead>
             <tbody>
                 <tr style="text-align:center;font-weight:bold;">
-                    <td>' . ($totItemDisc > 0 ? '-' : '') . number_format($totItemDisc, 2) . '</td>
-                    <td>' . ($overallDisc > 0 ? '-' : '') . number_format($overallDisc, 2) . '</td>
-                    <td style="background-color:#e8f5e9;">' . number_format($totAgreed - $overallDisc, 2) . '</td>
+                    <td width="34%">' . ($totItemDisc > 0 ? '-' : '') . number_format($totItemDisc, 2) . '</td>
+                    <td width="33%">' . ($overallDisc > 0 ? '-' : '') . number_format($overallDisc, 2) . '</td>
+                    <td width="33%" style="background-color:#e8f5e9;">' . number_format($totAgreed - $overallDisc, 2) . '</td>
                 </tr>
             </tbody>
         </table>';
@@ -1074,13 +1163,52 @@ class ConsignmentController extends Controller
             $pdf->MultiCell(0, 4, 'Remarks: ' . $consignment->remarks, 0, 'L');
         }
 
-        $pdf->Ln(20);
+        // ── Signature block — keep both lines and both labels together as one ───
+        // unit, without stranding them alone on an otherwise-blank new page.
+        //
+        // Why this needs manual handling: TCPDF's own auto page-break is still
+        // switched on at this point, and it was firing in the MIDDLE of this
+        // block — e.g. after the "Partner Signature" line+label rendered fine,
+        // the "Authorized Signature" Cell() call alone would trigger it, even
+        // though both use the exact same $y. The two halves then ended up on
+        // different pages: "Partner Signature" at the bottom of page 1, and
+        // the "Authorized Signature" line + label at the very top of page 2
+        // (TCPDF resets Y to the page top on break, but our already-computed
+        // $y, $gap etc. don't know that happened).
+        //
+        // myPDF also never sets its own bottom margin, so TCPDF's auto-break
+        // margin defaults to its library value (~25mm) — much bigger than the
+        // 10mm margin used everywhere else in this document — which was also
+        // forcing a break onto a near-empty page even when there was plenty
+        // of real room left.
+        //
+        // Fix: decide for ourselves, once, whether the whole block fits using
+        // the document's real 10mm bottom margin, then turn auto page-break
+        // off while drawing it, so TCPDF cannot split it partway through.
+        $pageBottomMargin = 10; // matches SetMargins(10, 10, 10) above
+        $sigRowHeight      = 6;  // both lines + both labels sit on one row
+        $sigMinGap         = 4;  // smallest acceptable breathing room above it
+        $sigAvailable      = $pdf->getPageHeight() - $pdf->GetY() - $pageBottomMargin;
+
+        if ($sigAvailable < $sigRowHeight + $sigMinGap) {
+            $pdf->AddPage();
+            $gap = 10; // fresh page already has plenty of room above the block
+        } else {
+            $gap = min(20, $sigAvailable - $sigRowHeight);
+        }
+
+        $autoBreak = $pdf->getAutoPageBreak();
+        $pdf->SetAutoPageBreak(false);
+
+        $pdf->Ln($gap);
         $y = $pdf->GetY();
         $pdf->Line(20,  $y, 85,  $y);
         $pdf->Line(125, $y, 190, $y);
         $pdf->SetFont('helvetica', '', 9);
         $pdf->SetXY(20,  $y + 1); $pdf->Cell(65, 5, 'Partner Signature',    0, 0, 'C');
         $pdf->SetXY(125, $y + 1); $pdf->Cell(65, 5, 'Authorized Signature', 0, 0, 'C');
+
+        $pdf->SetAutoPageBreak($autoBreak, $pdf->getBreakMargin());
 
         return $pdf->Output($consignment->consignment_no . '.pdf', 'I');
     }
@@ -1146,7 +1274,7 @@ class ConsignmentController extends Controller
             return back()->with('error', 'Excel export needs the phpoffice/phpspreadsheet package. Run: composer require phpoffice/phpspreadsheet');
         }
 
-        $consignment = Consignment::with(['partner', 'items.parts', 'createdBy'])->findOrFail($id);
+        $consignment = Consignment::with(['partner', 'items' => fn ($q) => $q->orderBy('id'), 'items.parts' => fn ($q) => $q->orderBy('id'), 'createdBy'])->findOrFail($id);
 
         try {
             $spreadsheet = $this->buildConsignmentSpreadsheet($consignment, $this->wantsPrintImages($request));
@@ -1187,6 +1315,8 @@ class ConsignmentController extends Controller
         $totAgreed   = (float) $consignment->items->sum('agreed_value');
         $totItemDisc = (float) $consignment->items->sum(fn ($i) => (float) ($i->discount_amount ?? 0));
         $overallDisc = (float) ($consignment->discount_amount ?? 0);
+        $totDiaCt    = (float) $consignment->items->sum(fn ($i) => $i->parts->sum('qty'));
+        $totStoneCt  = (float) $consignment->items->sum(fn ($i) => $i->parts->sum('stone_qty'));
 
         // ── styling helpers (same look as the Sale Invoice export) ─────────
         $thin = ['borders' => ['allBorders' => [
@@ -1236,14 +1366,14 @@ class ConsignmentController extends Controller
         if ($showImages) {
             $order[] = 'pic';
         }
-        $order = array_merge($order, ['name', 'desc', 'purity', 'gross', 'pwt', 'c995', 'mrate', 'mval', 'mat', 'matval', 'agreed']);
+        $order = array_merge($order, ['name', 'code', 'cert', 'desc', 'purity', 'gross', 'pwt', 'c995', 'mrate', 'mval', 'mat', 'matval', 'agreed']);
         $c = [];
         foreach ($order as $i => $key) {
             $c[$key] = \PhpOffice\PhpSpreadsheet\Cell\Coordinate::stringFromColumnIndex($i + 1);
         }
         $last = $c['agreed'];
 
-        $widths = ['no' => 5, 'pic' => 14, 'name' => 22, 'desc' => 26, 'purity' => 9, 'gross' => 10, 'pwt' => 10,
+        $widths = ['no' => 5, 'pic' => 14, 'name' => 22, 'code' => 16, 'cert' => 18, 'desc' => 26, 'purity' => 9, 'gross' => 10, 'pwt' => 10,
                    'c995' => 9, 'mrate' => 10, 'mval' => 11, 'mat' => 10, 'matval' => 12, 'agreed' => 14];
         foreach ($c as $key => $letter) {
             $sheet->getColumnDimension($letter)->setWidth($widths[$key]);
@@ -1268,7 +1398,7 @@ class ConsignmentController extends Controller
             }
         }
         $put("{$c['purity']}1:{$last}4",
-            "MUSFIRA JEWELRY L.L.C\nSuite #M04, Mezzanine floor, Al Buteen 2 Building, Gold Souq. Gate no.1, Deira, Dubai\nTRN No: 104902647700003",
+            "YUNEEQ FINE JEWELRY L.L.C\nSuite #M04, Mezzanine floor, Al Buteen 2 Building, Gold Souq. Gate no.1, Deira, Dubai\nTRN No: 104902647700003",
             [$right]);
 
         // ── title ─────────────────────────────────────────────────────────
@@ -1283,7 +1413,7 @@ class ConsignmentController extends Controller
         $partner = $consignment->partner;
         $put("A8:{$c['desc']}13",
             ($consignment->direction === 'inbound' ? 'Received From' : 'Delivered To') . ":\n" .
-            ($partner->name ?? '-') . "\n" . ($partner->address ?? '') . "\nTel: " . ($partner->contact_no ?? '-'),
+            ($partner->name ?? '-') . "\n" . ($partner->address ?? '') . "\nTel: " . ($partner->contact_no ?? '-') . "\nTRN: " . (trim((string) ($partner->trn ?? '')) !== '' ? $partner->trn : '-'),
             [$left]);
         $sheet->getStyle("A8:{$c['desc']}13")->getAlignment()->setVertical(\PhpOffice\PhpSpreadsheet\Style\Alignment::VERTICAL_TOP);
 
@@ -1304,7 +1434,7 @@ class ConsignmentController extends Controller
         // ── items table header (two rows, "Making" spans Rate + Value) ─────
         $hr = 15;
         $headers = [
-            'no' => '#', 'pic' => 'Picture', 'name' => 'Item Name', 'desc' => 'Description', 'purity' => 'Purity',
+            'no' => '#', 'pic' => 'Picture', 'name' => 'Item Name', 'code' => 'Item Code', 'cert' => 'Certificate #', 'desc' => 'Description', 'purity' => 'Purity',
             'gross' => 'Gross Wt', 'pwt' => 'Purity Wt', 'c995' => '995', 'mat' => 'Material',
             'matval' => 'Material Val', 'agreed' => 'Agreed Val',
         ];
@@ -1319,6 +1449,7 @@ class ConsignmentController extends Controller
         $put("{$c['mval']}"  . ($hr + 1), 'Value', [$thin, $headFill, $bold, $center]);
 
         // ── item rows ─────────────────────────────────────────────────────
+        $certs = $this->certificateMap($consignment->items->pluck('source_barcode'));
         $row = $hr + 2;
         foreach ($consignment->items as $index => $item) {
             $rowFill = match ($item->item_status) {
@@ -1329,6 +1460,8 @@ class ConsignmentController extends Controller
 
             $put("{$c['no']}{$row}", $index + 1, [$thin, $center]);
             $put("{$c['name']}{$row}",   (string) ($item->item_name ?: '-'), [$thin, $left]);
+            $put("{$c['code']}{$row}",   (string) (($item->source_barcode ?: $item->barcode_number) ?: '-'), [$thin, $left]);
+            $put("{$c['cert']}{$row}",   (string) ($certs->get($item->source_barcode) ?: '-'), [$thin, $left]);
             $put("{$c['desc']}{$row}",   (string) ($item->item_description ?: '-'), [$thin, $left]);
             $put("{$c['purity']}{$row}", (float) $item->purity,        [$thin, $center], $FMT_WT);
             $put("{$c['gross']}{$row}",  (float) $item->gross_weight,  [$thin, $center], $FMT_WT);
@@ -1374,11 +1507,10 @@ class ConsignmentController extends Controller
                 foreach ($item->parts as $part) {
                     $sheet->getStyle("A{$row}:" . ($showImages ? $c['pic'] : 'A') . "{$row}")->applyFromArray($thin);
                     $put("{$c['name']}{$row}", (string) ($part->item_name ?: 'Part'), [$thin, $italic, $left]);
-                    $put("{$c['desc']}{$row}", (string) ($part->part_description ?? ''), [$thin, $italic, $left]);
-                    $put("{$c['purity']}{$row}:{$c['gross']}{$row}", (float) $part->qty, [$thin, $italic, $center], '0.000" Ct"');
-                    $put("{$c['pwt']}{$row}:{$c['c995']}{$row}", (float) $part->rate, [$thin, $italic, $center], '"Rate: "#,##0.00');
-                    $put("{$c['mrate']}{$row}:{$c['mval']}{$row}", (float) ($part->stone_qty ?? 0), [$thin, $italic, $center], '"St. "0.00');
-                    $put("{$c['mat']}{$row}:{$c['matval']}{$row}", (float) ($part->stone_rate ?? 0), [$thin, $italic, $center], '"SR: "#,##0.00');
+                    $put("{$c['code']}{$row}:{$c['desc']}{$row}", (string) ($part->part_description ?? ''), [$thin, $italic, $left]);
+                    // diamond / stone rates are intentionally not exported (same as the PDF)
+                    $put("{$c['purity']}{$row}:{$c['c995']}{$row}", (float) $part->qty, [$thin, $italic, $center], '0.000" Ct"');
+                    $put("{$c['mrate']}{$row}:{$c['matval']}{$row}", (float) ($part->stone_qty ?? 0), [$thin, $italic, $center], '"St. "0.00');
                     $put("{$c['agreed']}{$row}", (float) $part->total, [$thin, $italic, $right, $bold], $FMT_MONEY);
                     $row++;
                 }
@@ -1389,6 +1521,9 @@ class ConsignmentController extends Controller
         // ── summary (right side) ──────────────────────────────────────────
         $sumRows = [
             ['Total Gross Wt (g)',        $totGross,    $FMT_WT,    false],
+            ['Total Diamond Wt (Ct)',     $totDiaCt,    $FMT_WT,    false],
+            ['Total Stone Wt (Ct)',       $totStoneCt,  $FMT_WT,    false],
+            ['Total Parts Wt (Ct)',       $totDiaCt + $totStoneCt, $FMT_WT, false],
             ['Total Making Val (AED)',    $totMaking,   $FMT_MONEY, false],
             ['Total Material Val (AED)',  $totMaterial, $FMT_MONEY, false],
             ['Total Parts Val (AED)',     $totParts,    $FMT_MONEY, false],
@@ -1399,7 +1534,7 @@ class ConsignmentController extends Controller
         }
         if ($overallDisc > 0) {
             $pct = ($consignment->discount_type ?? '') === 'percent'
-                ? ' (' . rtrim(rtrim(number_format((float) $consignment->discount_value, 2), '0'), '.') . '%)'
+                ? ' (' . rtrim(rtrim(number_format((float) $consignment->discount_value, 4), '0'), '.') . '%)'
                 : '';
             $sumRows[] = ['Overall Discount' . $pct, -1 * $overallDisc, $FMT_MONEY, false];
             $sumRows[] = ['Net Total Agreed Val (AED)', $totAgreed - $overallDisc, $FMT_MONEY, true];
@@ -1445,7 +1580,8 @@ class ConsignmentController extends Controller
     {
         $consignment = Consignment::with([
             'partner',
-            'items.parts',
+            'items'       => fn ($q) => $q->orderBy('id'),
+            'items.parts' => fn ($q) => $q->orderBy('id'),
             'items.settledBySaleInvoice',
         ])->findOrFail($id);
 
@@ -1563,6 +1699,19 @@ class ConsignmentController extends Controller
 
         $request->validate($rules);
 
+        // OFFLINE MODE: inbound consignments generate CSG-prefixed barcodes
+        // for new physical stock, the same way a Purchase Invoice does — and
+        // for the same reason Purchases are blocked offline, two separately
+        // numbered offline/live copies of that stock can't be reconciled
+        // after the fact. Outbound consignments (giving OUR existing, already
+        // barcoded stock to a partner) don't create new stock, so they stay
+        // allowed offline.
+        if (config('app.offline_mode') && !$updating && $request->direction === 'inbound') {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'direction' => ['Inbound consignments can only be created when connected to the live system (they generate new stock barcodes). Please try again once you\'re back online.'],
+            ]);
+        }
+
         // Ensure at least one item is present (via JSON or legacy form array)
         $items = $this->resolveItems($request);
         if (empty($items)) {
@@ -1577,7 +1726,7 @@ class ConsignmentController extends Controller
      * Never negative, never above the base. Same rules as
      * SaleInvoiceController::resolveDiscount().
      */
-    private function resolveDiscount($type, $value, float $base): array
+    private function resolveDiscount($type, $value, float $base, int $decimals = 2): array
     {
         $value = max(0.0, (float) $value);
 
@@ -1592,7 +1741,7 @@ class ConsignmentController extends Controller
             $amount = $value;
         }
 
-        return [$type, $value, round(min($amount, $base), 2)];
+        return [$type, $value, round(min($amount, $base), $decimals)];
     }
 
     /**
@@ -1608,7 +1757,8 @@ class ConsignmentController extends Controller
         [$type, $value, $amount] = $this->resolveDiscount(
             $request->input('overall_discount_type'),
             $request->input('overall_discount_value'),
-            $base
+            $base,
+            4   // overall discount keeps up to 4 decimals
         );
 
         $consignment->forceFill([
@@ -1748,7 +1898,7 @@ class ConsignmentController extends Controller
     public function itemsForSale($id)
     {
         $consignment = Consignment::with(['items' => function ($q) {
-            $q->where('item_status', 'in_stock')->with('parts');
+            $q->where('item_status', 'in_stock')->orderBy('id')->with(['parts' => fn ($q) => $q->orderBy('id')]);
         }])->findOrFail($id);
 
         if ($consignment->direction !== 'outbound') {
@@ -1759,17 +1909,37 @@ class ConsignmentController extends Controller
         }
 
         $items = $consignment->items->map(function ($item) {
+            // FIX: this response was missing material_rate (the item's own
+            // gold/diamond rate, recorded on this consignment item — see
+            // persistItems()) and selling_price_aed/usd, even though the
+            // Sale Invoice "Select Items from Consignment" screen already
+            // tries to use both (setSellingPrice() for the price, and now
+            // the gold/diamond rate field for the rate). Without these,
+            // the invoice had nothing to pick up and silently fell back to
+            // today's rate-based calculation instead of this item's own
+            // agreed rate/price.
+            [$sellingAed, $sellingUsd] = $this->sellingPricesFor($item->source_barcode);
+
             return [
-                'id'               => $item->id,
-                'source_barcode'   => $item->source_barcode,
-                'item_name'        => $item->item_name,
-                'item_description' => $item->item_description,
-                'purity'           => $item->purity,
-                'gross_weight'     => $item->gross_weight,
-                'making_rate'      => $item->making_rate,
-                'material_type'    => $item->material_type,
-                'vat_percent'      => $item->vat_percent,
-                'agreed_value'     => $item->agreed_value,
+                'id'                => $item->id,
+                'source_barcode'    => $item->source_barcode,
+                'item_name'         => $item->item_name,
+                'item_description'  => $item->item_description,
+                'purity'            => $item->purity,
+                'gross_weight'      => $item->gross_weight,
+                'making_rate'       => $item->making_rate,
+                'material_type'     => $item->material_type,
+                'material_rate'     => $item->material_rate,
+                'vat_percent'       => $item->vat_percent,
+                'agreed_value'      => $item->agreed_value,
+                'selling_price_aed' => $sellingAed,
+                'selling_price_usd' => $sellingUsd,
+                // NEW: this item's own discount (amount | percent), already
+                // netted into agreed_value above — Sale Invoice now fetches
+                // it into the row's own Discount field, same place every
+                // other item's discount lives.
+                'discount_type'     => $item->discount_type,
+                'discount_value'    => $item->discount_value,
                 'parts'            => $item->parts->map(fn($p) => [
                     'item_name'        => $p->item_name,
                     'part_description' => $p->part_description,

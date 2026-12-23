@@ -732,6 +732,25 @@ $(document).ready(function () {
                 newRow.find('.making-rate').val(data.making_rate || 0);
                 newRow.find('.material-type').val(data.material_type || 'gold');
                 newRow.find('.vat-percent').val(data.vat_percent || 0);
+                // FIX: a scanned consignment (CSG-) barcode carries its own
+                // gold/diamond rate too — same pickup as the "Select Items
+                // from Consignment" modal. Absent for purchase/sale scans,
+                // so this simply does nothing for those.
+                (function() {
+                    const matRate = parseFloat(data.material_rate);
+                    if (!isNaN(matRate) && matRate > 0) {
+                        const rateField = (data.material_type === 'diamond') ? '#diamond_rate_aed' : '#gold_rate_aed';
+                        $(rateField).val(matRate.toFixed(4)).trigger('change');
+                    }
+                })();
+                // NEW: this consignment item's own discount (amount | percent),
+                // already netted into its agreed value — fetch it into the
+                // row's own Discount field so it's visible and reapplied the
+                // same way every other item's discount already is.
+                if (data.discount_type && parseFloat(data.discount_value) > 0) {
+                    newRow.find('.discount-type').val(data.discount_type);
+                    newRow.find('.discount-value').val(data.discount_value);
+                }
                 setSellingPrice(newRow, data.selling_price_aed, data.selling_price_usd);
                 setItemImage(newRow, data.image_url, data.item_name);
                 if (data.parts && data.parts.length > 0) {
@@ -777,6 +796,21 @@ $(document).ready(function () {
         newRow.find('.making-rate').val(data.making_rate || 0);
         newRow.find('.material-type').val(data.material_type || 'gold');
         newRow.find('.vat-percent').val(data.vat_percent || 0);
+        // FIX: same consignment gold/diamond rate pickup as the barcode
+        // scan path above — absent for purchase/sale results, so this
+        // simply does nothing for those.
+        (function() {
+            const matRate = parseFloat(data.material_rate);
+            if (!isNaN(matRate) && matRate > 0) {
+                const rateField = (data.material_type === 'diamond') ? '#diamond_rate_aed' : '#gold_rate_aed';
+                $(rateField).val(matRate.toFixed(4)).trigger('change');
+            }
+        })();
+        // NEW: same consignment discount pickup as the barcode scan path above.
+        if (data.discount_type && parseFloat(data.discount_value) > 0) {
+            newRow.find('.discount-type').val(data.discount_type);
+            newRow.find('.discount-value').val(data.discount_value);
+        }
         setSellingPrice(newRow, data.selling_price_aed, data.selling_price_usd);
         setItemImage(newRow, data.image_url, data.item_name);
 
@@ -1219,6 +1253,30 @@ $(document).ready(function () {
         newRow.find('.making-rate').val(item.making_rate || 0);
         newRow.find('.material-type').val(item.material_type || 'gold');
         newRow.find('.vat-percent').val(item.vat_percent || 0);
+
+        // FIX: the consignment item carries its OWN gold/diamond rate
+        // (material_rate — same rate it was agreed/costed at on the
+        // consignment), but the invoice was always left at whatever
+        // today's #gold_rate_aed / #diamond_rate_aed happened to be.
+        // Pick up the item's own rate into that field so the rate-based
+        // calculation (used whenever there's no flat agreed price) is
+        // consistent with the consignment's own terms. This is a single,
+        // invoice-wide field (same as everywhere else in Sale Invoice),
+        // so the LAST consignment item added decides it — trigger
+        // "change" so every row on the invoice recalculates against it,
+        // not just this new one.
+        const matRate = parseFloat(item.material_rate);
+        if (!isNaN(matRate) && matRate > 0) {
+            const rateField = (item.material_type === 'diamond') ? '#diamond_rate_aed' : '#gold_rate_aed';
+            $(rateField).val(matRate.toFixed(4)).trigger('change');
+        }
+        // NEW: this consignment item's own discount (amount | percent),
+        // already netted into its agreed value — fetch it into the row's
+        // own Discount field, same place every other item's discount lives.
+        if (item.discount_type && parseFloat(item.discount_value) > 0) {
+            newRow.find('.discount-type').val(item.discount_type);
+            newRow.find('.discount-value').val(item.discount_value);
+        }
         // FIX: this used to be forced "reference only" (useAsTotal=false), which
         // meant currentFlatPrice() always returned null for a consignment-sourced
         // item, so calculateRow() silently ignored the item's actual selling
