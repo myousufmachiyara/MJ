@@ -111,6 +111,19 @@ class ConsignmentController extends Controller
         $products = Product::with('measurementUnit')->orderBy('name')->get();
         $isEdit   = true;
 
+        // BUG FIX: the header Gold Rate / Diamond Rate boxes are never
+        // actually stored on the consignment itself — only the resulting
+        // per-item material_rate is. The form used to default both boxes to
+        // 0 on every edit (no value to fall back to), so simply opening an
+        // existing consignment and saving it again — without remembering to
+        // retype both rates — silently zeroed out material_rate/material_value
+        // on every still-in-stock item (persistItems() falls back to these
+        // header values whenever an item doesn't carry its own rate, which
+        // the form never actually sends per item). Pre-fill both boxes from
+        // this consignment's own items so re-saving unchanged preserves them.
+        $goldRateAed = (float) (optional($consignment->items->firstWhere('material_type', 'gold'))->material_rate ?? 0);
+        $diaRateAed  = (float) (optional($consignment->items->firstWhere('material_type', 'diamond'))->material_rate ?? 0);
+
         // Pictures live on the purchased item (Purchase Invoice -> Img), matched by
         // the item's ORIGINAL barcode (source_barcode).
         $imagePaths = PurchaseInvoiceItem::whereIn('barcode_number', $consignment->items->pluck('source_barcode')->filter()->unique()->values())
@@ -160,7 +173,8 @@ class ConsignmentController extends Controller
         })->values()->toJson();
 
         return view('consignments.form', compact(
-            'consignment', 'partners', 'purities', 'products', 'itemsJson', 'isEdit'
+            'consignment', 'partners', 'purities', 'products', 'itemsJson', 'isEdit',
+            'goldRateAed', 'diaRateAed'
         ));
     }
 
